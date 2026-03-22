@@ -1,0 +1,2523 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PONG with Twists</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  background: #000;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 100vh;
+  overflow: hidden;
+  font-family: monospace;
+}
+#gameContainer {
+  position: relative;
+  width: 800px;
+  max-width: 100vw;
+  aspect-ratio: 800 / 500;
+}
+canvas {
+  width: 100%;
+  height: 100%;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+  display: block;
+}
+#scanlines {
+  position: absolute;
+  top: 0; left: 0; right: 0; bottom: 0;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent,
+    transparent 2px,
+    rgba(0,0,0,0.08) 2px,
+    rgba(0,0,0,0.08) 4px
+  );
+  pointer-events: none;
+  z-index: 1;
+}
+</style>
+</head>
+<body>
+<div id="gameContainer">
+  <canvas id="c" width="800" height="500"></canvas>
+  <div id="scanlines"></div>
+</div>
+<script>
+(function() {
+'use strict';
+
+const W = 800, H = 500;
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+// Colors (mutable for customization)
+let P1_COLOR = '#00ffcc';
+let P2_COLOR = '#ff006e';
+
+const P2_COLORS = [
+  '#ff006e', '#ff4444', '#ff8800', '#ffcc00',
+  '#44ff44', '#00ccff', '#4488ff', '#aa44ff',
+  '#ff44cc', '#ff6633', '#88ff00', '#00ffaa',
+];
+
+function randomizeP2Color() {
+  // Pick a color that's not too similar to P1
+  let color;
+  do {
+    color = P2_COLORS[Math.floor(Math.random() * P2_COLORS.length)];
+  } while (color === P1_COLOR);
+  P2_COLOR = color;
+}
+let BALL_COLOR = '#ffffff';
+const BG_COLOR = '#0a0a1a';
+
+// ── Shop System ──
+const shop = {
+  coins: 0,
+  owned: ['paddle_default', 'ball_default'], // item IDs the player owns
+  equipped: { paddle: 'paddle_default', ball: 'ball_default' },
+  category: 0, // 0=paddles, 1=balls
+  selection: 0,
+  scrollOffset: 0,
+};
+
+const shopItems = {
+  paddles: [
+    { id: 'paddle_default', name: 'Cyan', color: '#00ffcc', price: 0 },
+    { id: 'paddle_lime', name: 'Lime', color: '#66ff33', price: 15 },
+    { id: 'paddle_gold', name: 'Gold', color: '#ffcc00', price: 20 },
+    { id: 'paddle_pink', name: 'Hot Pink', color: '#ff66cc', price: 20 },
+    { id: 'paddle_blue', name: 'Electric Blue', color: '#3399ff', price: 25 },
+    { id: 'paddle_orange', name: 'Blaze', color: '#ff6600', price: 25 },
+    { id: 'paddle_violet', name: 'Violet', color: '#aa55ff', price: 30 },
+    { id: 'paddle_ice', name: 'Ice', color: '#aaeeff', price: 35 },
+    { id: 'paddle_red', name: 'Crimson', color: '#ff2222', price: 40 },
+    { id: 'paddle_rainbow', name: 'Rainbow', color: 'rainbow', price: 100 },
+  ],
+  balls: [
+    { id: 'ball_default', name: 'Classic White', color: '#ffffff', style: 'normal', price: 0 },
+    { id: 'ball_yellow', name: 'Solar', color: '#ffee33', style: 'normal', price: 15 },
+    { id: 'ball_cyan', name: 'Plasma', color: '#33ffff', style: 'normal', price: 20 },
+    { id: 'ball_pink', name: 'Bubblegum', color: '#ff77cc', style: 'normal', price: 20 },
+    { id: 'ball_green', name: 'Toxic', color: '#33ff66', style: 'normal', price: 25 },
+    { id: 'ball_orange', name: 'Ember', color: '#ff8833', style: 'normal', price: 25 },
+    { id: 'ball_red', name: 'Fury', color: '#ff3333', style: 'normal', price: 30 },
+    { id: 'ball_star', name: 'Star', color: '#ffcc00', style: 'star', price: 50 },
+    { id: 'ball_ring', name: 'Ring', color: '#aa88ff', style: 'ring', price: 50 },
+    { id: 'ball_fire', name: 'Fireball', color: '#ff4400', style: 'fire', price: 75 },
+    { id: 'ball_rainbow', name: 'Prismatic', color: 'rainbow', style: 'normal', price: 120 },
+  ],
+};
+
+function saveShop() {
+  try {
+    localStorage.setItem('pong_shop', JSON.stringify({
+      coins: shop.coins, owned: shop.owned, equipped: shop.equipped,
+    }));
+  } catch(e) {}
+}
+
+function loadShop() {
+  try {
+    const data = JSON.parse(localStorage.getItem('pong_shop'));
+    if (data) {
+      shop.coins = data.coins || 0;
+      shop.owned = data.owned || ['paddle_default', 'ball_default'];
+      shop.equipped = data.equipped || { paddle: 'paddle_default', ball: 'ball_default' };
+      applyEquipped();
+    }
+  } catch(e) {}
+}
+
+function applyEquipped() {
+  const paddle = shopItems.paddles.find(p => p.id === shop.equipped.paddle);
+  if (paddle) P1_COLOR = paddle.color === 'rainbow' ? '#00ffcc' : paddle.color;
+  const ball = shopItems.balls.find(b => b.id === shop.equipped.ball);
+  if (ball) BALL_COLOR = ball.color === 'rainbow' ? '#ffffff' : ball.color;
+  ballGlowCanvas = null; // invalidate cache
+}
+
+function addCoins(amount) {
+  shop.coins += amount;
+  saveShop();
+}
+
+function getRainbowColor(phase) {
+  const r = Math.sin(phase) * 127 + 128;
+  const g = Math.sin(phase + 2.094) * 127 + 128;
+  const b = Math.sin(phase + 4.189) * 127 + 128;
+  return `rgb(${Math.floor(r)},${Math.floor(g)},${Math.floor(b)})`;
+}
+
+let rainbowPhase = 0;
+
+// ── State Namespacing ──
+const game = {
+  state: 'MENU', // MENU, ARENA_SELECT, PLAYING, GAME_OVER, PAUSED, TOURNAMENT_ADVANCE, TOURNAMENT_LOSS
+  arenaSelection: 0,
+  mode: 0, // 0=1player, 1=2player, 2=tournament
+  menuSelection: 0, // 0=1P, 1=2P, 2=Tournament
+  winScore: 7,
+  timeScale: 1.0,
+  hitStopFrames: 0,
+  slowMoTimer: 0,
+  slowMoDuration: 0.3,
+  winner: 0,
+};
+
+const tournament = {
+  round: 0, // 0=Quarter, 1=Semi, 2=Final
+  roundNames: ['QUARTER-FINAL', 'SEMI-FINAL', 'FINAL'],
+  opponentNames: ['BYTE', 'GLITCH', 'NEON'],
+  results: [], // {won: bool, score: 'X-Y'}
+  advanceTimer: 0,
+};
+
+const effects = {
+  shakeX: 0, shakeY: 0, shakeIntensity: 0, shakeDecay: 0,
+  flashAlpha: 0,
+  colorWashSide: 0, colorWashAlpha: 0,
+  speedLines: [], // {x, y, dx, dy, life}
+};
+
+const scores = {
+  p1: 0, p2: 0,
+  p1Pop: 0, p2Pop: 0, // pop animation timers
+  coinsEarned: 0, // track coins earned this match
+};
+
+// ── Keys ──
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (['ArrowUp','ArrowDown','KeyW','KeyS','Space','Enter'].includes(e.code)) e.preventDefault();
+  if (!audioCtx) initAudio();
+});
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+// ── Paddle ──
+const PADDLE_W = 12, PADDLE_H = 80, PADDLE_SPEED = 400, PADDLE_MARGIN = 20;
+
+function makePaddle(x, color) {
+  return {
+    x, y: H/2 - PADDLE_H/2, w: PADDLE_W, h: PADDLE_H,
+    baseH: PADDLE_H, color, targetH: PADDLE_H,
+    glowCanvas: null, glowDirty: true,
+  };
+}
+let p1 = makePaddle(PADDLE_MARGIN, P1_COLOR);
+let p2 = makePaddle(W - PADDLE_MARGIN - PADDLE_W, P2_COLOR);
+
+function updatePaddleGlow(p) {
+  if (!p.glowDirty) return;
+  const pad = 30;
+  const gw = p.w + pad*2, gh = p.h + pad*2;
+  let gc = p.glowCanvas;
+  if (!gc || gc.width !== gw || gc.height !== gh) {
+    gc = document.createElement('canvas');
+    gc.width = gw; gc.height = gh;
+    p.glowCanvas = gc;
+  }
+  const gctx = gc.getContext('2d');
+  gctx.clearRect(0, 0, gw, gh);
+  gctx.shadowColor = p.color;
+  gctx.shadowBlur = 20;
+  gctx.fillStyle = p.color;
+  gctx.fillRect(pad, pad, p.w, p.h);
+  gctx.shadowBlur = 0;
+  p.glowDirty = false;
+}
+
+// ── Ball ──
+const BALL_R = 6, BALL_BASE_SPEED = 300, BALL_MAX_SPEED = 800;
+const MAX_BALLS = 5;
+
+function makeBall(x, y, vx, vy) {
+  const speed = Math.sqrt(vx*vx + vy*vy) || BALL_BASE_SPEED;
+  return {
+    x: x || W/2, y: y || H/2,
+    vx: vx || 0, vy: vy || 0,
+    speed,
+    r: BALL_R,
+    hitCount: 0,
+    trail: [],
+    curvePhase: 0,
+    curveActive: false,
+    ghostAlpha: 1,
+    primary: true,
+  };
+}
+
+let balls = [makeBall()];
+
+function resetBall(towardP1) {
+  const angle = (Math.random() * 0.8 - 0.4); // ±~23 degrees
+  const dir = towardP1 ? -1 : 1;
+  const b = makeBall(W/2, H/2, Math.cos(angle)*BALL_BASE_SPEED*dir, Math.sin(angle)*BALL_BASE_SPEED);
+  b.primary = true;
+  balls = [b];
+}
+
+// Ball glow cache
+let ballGlowCanvas = null;
+function getBallGlow() {
+  if (ballGlowCanvas) return ballGlowCanvas;
+  const pad = 20;
+  const sz = (BALL_R + pad) * 2;
+  ballGlowCanvas = document.createElement('canvas');
+  ballGlowCanvas.width = sz; ballGlowCanvas.height = sz;
+  const g = ballGlowCanvas.getContext('2d');
+  g.shadowColor = BALL_COLOR;
+  g.shadowBlur = 15;
+  g.fillStyle = BALL_COLOR;
+  g.beginPath();
+  g.arc(sz/2, sz/2, BALL_R, 0, Math.PI*2);
+  g.fill();
+  g.shadowBlur = 0;
+  return ballGlowCanvas;
+}
+
+// ── Particle Pool ──
+const POOL_SIZE = 200;
+const particles = [];
+for (let i = 0; i < POOL_SIZE; i++) {
+  particles.push({ alive: false, x:0, y:0, vx:0, vy:0, life:0, maxLife:0, color:'#fff', size:3 });
+}
+
+function spawnParticle(x, y, vx, vy, life, color, size) {
+  for (let i = 0; i < POOL_SIZE; i++) {
+    const p = particles[i];
+    if (!p.alive) {
+      p.alive = true; p.x = x; p.y = y; p.vx = vx; p.vy = vy;
+      p.life = life; p.maxLife = life; p.color = color; p.size = size || 3;
+      return p;
+    }
+  }
+  return null;
+}
+
+function burstParticles(x, y, count, color, speed, size) {
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = (0.3 + Math.random() * 0.7) * (speed || 150);
+    spawnParticle(x, y, Math.cos(a)*s, Math.sin(a)*s, 0.4 + Math.random()*0.4, color, size || 3);
+  }
+}
+
+function coneParticles(x, y, count, angle, spread, color, speed) {
+  for (let i = 0; i < count; i++) {
+    const a = angle - spread/2 + Math.random() * spread;
+    const s = (0.3 + Math.random() * 0.7) * (speed || 150);
+    spawnParticle(x, y, Math.cos(a)*s, Math.sin(a)*s, 0.3 + Math.random()*0.3, color, 2+Math.random()*2);
+  }
+}
+
+// ── Power-ups ──
+const PU_TYPES = ['speed','big','shrink','multi','curve','ghost'];
+const PU_COLORS = {speed:'#ff3333',big:'#33ff33',shrink:'#ff9933',multi:'#33ffff',curve:'#cc33ff',ghost:'#ffffff'};
+const PU_RADIUS = 15;
+
+const powerUps = {
+  items: [], // {type, x, y, life, maxLife, fadeIn, bobPhase, pulsePhase}
+  spawnTimer: 0,
+  spawnInterval: 5, // 5-8s
+  maxOnField: 2,
+  activeEffects: [], // {type, timer, target} target: 'p1','p2','ball'
+};
+
+function spawnPowerUp() {
+  if (powerUps.items.length >= powerUps.maxOnField) return;
+  const type = PU_TYPES[Math.floor(Math.random() * PU_TYPES.length)];
+  const x = W * 0.25 + Math.random() * W * 0.5;
+  const y = 40 + Math.random() * (H - 80);
+  powerUps.items.push({
+    type, x, y, life: 10, maxLife: 10,
+    fadeIn: 0, bobPhase: Math.random()*Math.PI*2, pulsePhase: 0,
+  });
+  powerUps.spawnTimer = 5 + Math.random() * 3;
+}
+
+function activatePowerUp(pu, lastHitBy) {
+  const opponent = lastHitBy === 'p1' ? 'p2' : 'p1';
+  const duration = {speed:4, big:5, shrink:5, multi:0, curve:4, ghost:3};
+
+  if (pu.type === 'multi') {
+    // Spawn 2 extra balls
+    if (balls.length < MAX_BALLS) {
+      const b0 = balls[0];
+      for (let i = 0; i < 2 && balls.length < MAX_BALLS; i++) {
+        const angle = (i === 0 ? 0.4 : -0.4);
+        const cos = Math.cos(angle), sin = Math.sin(angle);
+        const nvx = b0.vx * cos - b0.vy * sin;
+        const nvy = b0.vx * sin + b0.vy * cos;
+        const nb = makeBall(b0.x, b0.y, nvx, nvy);
+        nb.speed = b0.speed;
+        nb.primary = false;
+        nb.hitCount = b0.hitCount;
+        balls.push(nb);
+      }
+    }
+    playSound('powerup');
+    return;
+  }
+
+  // Check for existing effect of same type to refresh
+  const existing = powerUps.activeEffects.find(e => e.type === pu.type);
+  if (existing) {
+    // Reset the effect before refreshing
+    removeEffect(existing);
+    existing.timer = duration[pu.type];
+    applyEffect(existing);
+  } else {
+    const eff = { type: pu.type, timer: duration[pu.type], target: lastHitBy, opponent };
+    powerUps.activeEffects.push(eff);
+    applyEffect(eff);
+  }
+  playSound('powerup');
+}
+
+function applyEffect(eff) {
+  const paddle = eff.target === 'p1' ? p1 : p2;
+  const oppPaddle = eff.target === 'p1' ? p2 : p1;
+  switch(eff.type) {
+    case 'speed':
+      balls.forEach(b => { b.speed *= 1.5; clampBallSpeed(b); });
+      break;
+    case 'big':
+      paddle.targetH = paddle.baseH * 1.5;
+      paddle.h = paddle.targetH;
+      paddle.glowDirty = true;
+      break;
+    case 'shrink':
+      oppPaddle.targetH = oppPaddle.baseH * 0.6;
+      oppPaddle.h = oppPaddle.targetH;
+      oppPaddle.glowDirty = true;
+      break;
+    case 'curve':
+      balls.forEach(b => { b.curveActive = true; b.curvePhase = 0; });
+      break;
+    case 'ghost':
+      balls.forEach(b => { b.ghostAlpha = 0.15; });
+      break;
+  }
+}
+
+function removeEffect(eff) {
+  const paddle = eff.target === 'p1' ? p1 : p2;
+  const oppPaddle = eff.target === 'p1' ? p2 : p1;
+  switch(eff.type) {
+    case 'speed':
+      balls.forEach(b => { b.speed /= 1.5; });
+      break;
+    case 'big':
+      paddle.targetH = paddle.baseH;
+      paddle.h = paddle.baseH;
+      paddle.glowDirty = true;
+      break;
+    case 'shrink':
+      oppPaddle.targetH = oppPaddle.baseH;
+      oppPaddle.h = oppPaddle.baseH;
+      oppPaddle.glowDirty = true;
+      break;
+    case 'curve':
+      balls.forEach(b => { b.curveActive = false; });
+      break;
+    case 'ghost':
+      balls.forEach(b => { b.ghostAlpha = 1; });
+      break;
+  }
+}
+
+function clampBallSpeed(b) {
+  if (b.speed > BALL_MAX_SPEED) b.speed = BALL_MAX_SPEED;
+}
+
+function clearAllEffects() {
+  powerUps.activeEffects.forEach(e => removeEffect(e));
+  powerUps.activeEffects = [];
+  p1.h = p1.baseH; p1.targetH = p1.baseH; p1.glowDirty = true;
+  p2.h = p2.baseH; p2.targetH = p2.baseH; p2.glowDirty = true;
+}
+
+// ── Ghost Ball Sonar ──
+const sonar = { pings: [], timer: 0, interval: 0.5 };
+
+// ── Arenas ──
+const arenas = [
+  {
+    id: 'classic', name: 'CLASSIC', color: '#666666',
+    desc: 'No obstacles',
+    walls: [], circles: [],
+  },
+  {
+    id: 'corridor', name: 'THE CORRIDOR', color: '#ff8844',
+    desc: 'Narrow passage through the center',
+    walls: [
+      { x: W*0.3, y: 0, w: W*0.4, h: 12 },
+      { x: W*0.3, y: H-12, w: W*0.4, h: 12 },
+      { x: W*0.35, y: H*0.35, w: W*0.3, h: 8 },
+      { x: W*0.35, y: H*0.6, w: W*0.3, h: 8 },
+    ],
+    circles: [],
+  },
+  {
+    id: 'pillars', name: 'PILLARS', color: '#44aaff',
+    desc: 'Two pillars guard the center',
+    walls: [],
+    circles: [
+      { x: W*0.35, y: H*0.3, r: 22 },
+      { x: W*0.65, y: H*0.7, r: 22 },
+    ],
+  },
+  {
+    id: 'fortress', name: 'FORTRESS', color: '#44ff88',
+    desc: 'Walls shield each side',
+    walls: [
+      // Left fortress
+      { x: W*0.15, y: H*0.1, w: 8, h: H*0.25 },
+      { x: W*0.15, y: H*0.65, w: 8, h: H*0.25 },
+      // Right fortress
+      { x: W*0.84, y: H*0.1, w: 8, h: H*0.25 },
+      { x: W*0.84, y: H*0.65, w: 8, h: H*0.25 },
+    ],
+    circles: [],
+  },
+  {
+    id: 'diamond', name: 'DIAMOND', color: '#ff44cc',
+    desc: 'A diamond blocks the center',
+    walls: [
+      // Diamond made of 4 angled walls approximated as thin rects
+      { x: W/2-40, y: H/2-6, w: 80, h: 12 },    // horizontal bar
+      { x: W/2-6, y: H/2-50, w: 12, h: 100 },    // vertical bar
+    ],
+    circles: [
+      { x: W/2, y: H/2, r: 18 },
+    ],
+  },
+  {
+    id: 'chaos', name: 'CHAOS', color: '#ffcc00',
+    desc: 'Obstacles everywhere',
+    walls: [
+      { x: W*0.2, y: H*0.2, w: 60, h: 8 },
+      { x: W*0.7, y: H*0.15, w: 8, h: 60 },
+      { x: W*0.25, y: H*0.7, w: 8, h: 70 },
+      { x: W*0.6, y: H*0.75, w: 70, h: 8 },
+      { x: W*0.45, y: H*0.45, w: 50, h: 8 },
+    ],
+    circles: [
+      { x: W*0.5, y: H*0.25, r: 15 },
+      { x: W*0.4, y: H*0.75, r: 12 },
+      { x: W*0.7, y: H*0.5, r: 14 },
+    ],
+  },
+  {
+    id: 'gauntlet', name: 'THE GAUNTLET', color: '#aa55ff',
+    desc: 'A brutal path of pillars',
+    walls: [],
+    circles: [
+      { x: W*0.25, y: H*0.25, r: 16 },
+      { x: W*0.25, y: H*0.75, r: 16 },
+      { x: W*0.40, y: H*0.50, r: 16 },
+      { x: W*0.55, y: H*0.20, r: 16 },
+      { x: W*0.55, y: H*0.80, r: 16 },
+      { x: W*0.70, y: H*0.50, r: 16 },
+      { x: W*0.75, y: H*0.25, r: 16 },
+      { x: W*0.75, y: H*0.75, r: 16 },
+    ],
+  },
+];
+
+let currentArena = 0; // index into arenas array
+let activeArenaWalls = [];
+let activeArenaCircles = [];
+
+function setArena(index) {
+  currentArena = index;
+  const arena = arenas[index];
+  activeArenaWalls = arena.walls.map(w => ({...w}));
+  activeArenaCircles = (arena.circles || []).map(c => ({...c}));
+}
+
+function checkWallCollision(ball) {
+  // Rectangle walls
+  for (const w of activeArenaWalls) {
+    // Find closest point on rect to ball center
+    const closestX = Math.max(w.x, Math.min(ball.x, w.x + w.w));
+    const closestY = Math.max(w.y, Math.min(ball.y, w.y + w.h));
+    const dx = ball.x - closestX;
+    const dy = ball.y - closestY;
+    const dist = Math.sqrt(dx*dx + dy*dy);
+    if (dist < ball.r) {
+      // Determine which face was hit
+      const overlapX = ball.r - Math.abs(dx);
+      const overlapY = ball.r - Math.abs(dy);
+      if (dx === 0 && dy === 0) {
+        // Ball center inside wall — push out the shortest way
+        const toLeft = ball.x - w.x;
+        const toRight = (w.x + w.w) - ball.x;
+        const toTop = ball.y - w.y;
+        const toBottom = (w.y + w.h) - ball.y;
+        const minDist = Math.min(toLeft, toRight, toTop, toBottom);
+        if (minDist === toLeft) { ball.x = w.x - ball.r; ball.vx = -Math.abs(ball.vx); }
+        else if (minDist === toRight) { ball.x = w.x + w.w + ball.r; ball.vx = Math.abs(ball.vx); }
+        else if (minDist === toTop) { ball.y = w.y - ball.r; ball.vy = -Math.abs(ball.vy); }
+        else { ball.y = w.y + w.h + ball.r; ball.vy = Math.abs(ball.vy); }
+      } else if (closestX === ball.x) {
+        // Hit top or bottom face
+        if (ball.y < w.y + w.h/2) { ball.y = w.y - ball.r; ball.vy = -Math.abs(ball.vy); }
+        else { ball.y = w.y + w.h + ball.r; ball.vy = Math.abs(ball.vy); }
+      } else if (closestY === ball.y) {
+        // Hit left or right face
+        if (ball.x < w.x + w.w/2) { ball.x = w.x - ball.r; ball.vx = -Math.abs(ball.vx); }
+        else { ball.x = w.x + w.w + ball.r; ball.vx = Math.abs(ball.vx); }
+      } else {
+        // Corner hit — reflect based on which overlap is smaller
+        if (overlapX < overlapY) {
+          ball.vx = dx > 0 ? Math.abs(ball.vx) : -Math.abs(ball.vx);
+          ball.x = closestX + (dx > 0 ? ball.r : -ball.r);
+        } else {
+          ball.vy = dy > 0 ? Math.abs(ball.vy) : -Math.abs(ball.vy);
+          ball.y = closestY + (dy > 0 ? ball.r : -ball.r);
+        }
+      }
+      burstParticles(closestX, closestY, 4, arenas[currentArena].color, 100, 2);
+      playSound('wall');
+    }
+  }
+  // Circle obstacles
+  for (const c of activeArenaCircles) {
+    const dx = ball.x - c.x, dy = ball.y - c.y;
+    const dist = Math.sqrt(dx*dx + dy*dy);
+    if (dist < ball.r + c.r) {
+      const nx = dx / dist, ny = dy / dist;
+      const dot = ball.vx * nx + ball.vy * ny;
+      ball.vx -= 2 * dot * nx;
+      ball.vy -= 2 * dot * ny;
+      ball.x = c.x + nx * (ball.r + c.r + 1);
+      ball.y = c.y + ny * (ball.r + c.r + 1);
+      burstParticles(c.x + nx * c.r, c.y + ny * c.r, 6, arenas[currentArena].color, 120, 2);
+      playSound('wall');
+    }
+  }
+}
+
+function drawArenaObstacles() {
+  const color = arenas[currentArena].color;
+  // Rectangle walls
+  for (const w of activeArenaWalls) {
+    ctx.fillStyle = color + '30';
+    ctx.fillRect(w.x, w.y, w.w, w.h);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 10;
+    ctx.strokeRect(w.x, w.y, w.w, w.h);
+    ctx.shadowBlur = 0;
+  }
+  // Circle obstacles
+  for (const c of activeArenaCircles) {
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, c.r, 0, Math.PI*2);
+    ctx.fillStyle = color + '20';
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 10;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+}
+
+// ── Gameplay Twists (random modifiers) ──
+const twists = {
+  active: null,       // current twist name or null
+  timer: 0,           // time remaining on current twist
+  spawnTimer: 8,      // time until next twist activates
+  announceTimer: 0,   // time to show announcement text
+  announceName: '',
+  // Twist-specific state
+  gravity: 0,         // gravity strength (px/s²)
+  portals: false,     // ball wraps top/bottom
+  reverse: false,     // P1 controls reversed
+  bumpers: [],        // {x, y, r} obstacle bumpers
+  tinyPaddles: false,
+  windX: 0,           // horizontal wind force
+  lightning: false,    // ball teleports randomly on bounce
+};
+
+const TWIST_TYPES = [
+  { name: 'GRAVITY',        duration: 8,  color: '#ff8844' },
+  { name: 'PORTALS',        duration: 10, color: '#8844ff' },
+  { name: 'REVERSE',        duration: 6,  color: '#ff4488' },
+  { name: 'BUMPERS',        duration: 10, color: '#44ff88' },
+  { name: 'TINY PADDLES',   duration: 7,  color: '#ffff44' },
+  { name: 'WIND',           duration: 8,  color: '#44ccff' },
+  { name: 'LIGHTNING',      duration: 8,  color: '#ffee00' },
+  { name: 'ZERO-G',         duration: 8,  color: '#cc88ff' },
+];
+
+function activateTwist() {
+  // Pick a random twist different from the current one
+  let pick;
+  do {
+    pick = TWIST_TYPES[Math.floor(Math.random() * TWIST_TYPES.length)];
+  } while (twists.active === pick.name);
+
+  deactivateTwist(); // clean up previous
+
+  twists.active = pick.name;
+  twists.timer = pick.duration;
+  twists.announceTimer = 2;
+  twists.announceName = pick.name;
+
+  switch(pick.name) {
+    case 'GRAVITY':
+      twists.gravity = 250;
+      break;
+    case 'PORTALS':
+      twists.portals = true;
+      break;
+    case 'REVERSE':
+      twists.reverse = true;
+      break;
+    case 'BUMPERS':
+      twists.bumpers = [];
+      for (let i = 0; i < 3; i++) {
+        twists.bumpers.push({
+          x: W * 0.3 + Math.random() * W * 0.4,
+          y: 60 + Math.random() * (H - 120),
+          r: 15 + Math.random() * 10,
+        });
+      }
+      break;
+    case 'TINY PADDLES':
+      twists.tinyPaddles = true;
+      p1.h = p1.baseH * 0.45; p1.glowDirty = true;
+      p2.h = p2.baseH * 0.45; p2.glowDirty = true;
+      break;
+    case 'WIND':
+      twists.windX = (Math.random() < 0.5 ? -1 : 1) * (120 + Math.random() * 80);
+      break;
+    case 'LIGHTNING':
+      twists.lightning = true;
+      break;
+    case 'ZERO-G':
+      // Ball floats — no wall bounces on top/bottom, ball wraps vertically
+      twists.gravity = -150; // negative = upward drift, makes ball floaty
+      break;
+  }
+
+  playSound('powerup');
+}
+
+function lightningTeleport(b) {
+  // Random horizontal shift on wall bounce
+  const shift = (Math.random() * 0.3 - 0.15) * W;
+  b.x = Math.max(PADDLE_MARGIN + PADDLE_W + BALL_R + 10,
+    Math.min(W - PADDLE_MARGIN - PADDLE_W - BALL_R - 10, b.x + shift));
+  burstParticles(b.x, b.y, 8, '#ffee00', 180, 2);
+}
+
+function deactivateTwist() {
+  if (!twists.active) return;
+  switch(twists.active) {
+    case 'TINY PADDLES':
+      twists.tinyPaddles = false;
+      // Restore paddle sizes (respect power-up effects)
+      p1.h = p1.targetH; p1.glowDirty = true;
+      p2.h = p2.targetH; p2.glowDirty = true;
+      break;
+    case 'PORTALS':
+      twists.portals = false;
+      break;
+    case 'REVERSE':
+      twists.reverse = false;
+      break;
+    case 'BUMPERS':
+      twists.bumpers = [];
+      break;
+    case 'LIGHTNING':
+      twists.lightning = false;
+      break;
+  }
+  twists.gravity = 0;
+  twists.windX = 0;
+  twists.active = null;
+}
+
+// ── AI ──
+const ai = {
+  targetY: H/2,
+  reactionTimer: 0,
+  reactionDelay: 0.15,
+  errorOffset: 0,
+  errorTimer: 0,
+  speedCap: PADDLE_SPEED * 0.7,
+  errorRange: 100,
+};
+
+function predictBallY(ball) {
+  // Linear prediction with wall bounces
+  let bx = ball.x, by = ball.y, vx = ball.vx, vy = ball.vy;
+  if (vx <= 0) return by; // moving away
+  const steps = 200;
+  const dt = 1/60;
+  for (let i = 0; i < steps; i++) {
+    bx += vx * dt; by += vy * dt;
+    if (by < BALL_R) { by = BALL_R; vy = -vy; }
+    if (by > H - BALL_R) { by = H - BALL_R; vy = -vy; }
+    if (bx >= p2.x) return by;
+  }
+  return by;
+}
+
+function updateAI(dt) {
+  ai.reactionTimer -= dt;
+  ai.errorTimer -= dt;
+
+  const isGhost = powerUps.activeEffects.some(e => e.type === 'ghost');
+  const errorMult = isGhost ? 3 : 1;
+  const reactionMult = isGhost ? 2 : 1;
+
+  if (ai.errorTimer <= 0) {
+    ai.errorOffset = (Math.random() * ai.errorRange - ai.errorRange/2) * errorMult;
+    ai.errorTimer = 0.4;
+  }
+
+  if (ai.reactionTimer <= 0) {
+    // Find primary ball or closest ball heading toward AI
+    let targetBall = balls[0];
+    let anyApproaching = false;
+    for (const b of balls) {
+      if (b.vx > 0) {
+        anyApproaching = true;
+        if (b.x > targetBall.x) targetBall = b;
+      }
+    }
+    if (anyApproaching) {
+      ai.targetY = predictBallY(targetBall) + ai.errorOffset;
+    } else {
+      // Drift toward center when ball heading away — gets caught out of position
+      ai.targetY = H/2 + ai.errorOffset;
+    }
+    ai.reactionTimer = ai.reactionDelay * reactionMult;
+  }
+
+  const paddleCenter = p2.y + p2.h / 2;
+  const diff = ai.targetY - paddleCenter;
+  const speed = Math.min(ai.speedCap, PADDLE_SPEED);
+  if (Math.abs(diff) > 5) {
+    p2.y += Math.sign(diff) * speed * dt;
+  }
+  p2.y = Math.max(0, Math.min(H - p2.h, p2.y));
+}
+
+// ── Audio ──
+let audioCtx = null;
+
+function initAudio() {
+  if (audioCtx) return;
+  try {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  } catch(e) {}
+}
+
+function playTone(freq, duration, type, freqEnd, vol) {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = type || 'square';
+  osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+  if (freqEnd) osc.frequency.linearRampToValueAtTime(freqEnd, audioCtx.currentTime + duration);
+  gain.gain.setValueAtTime(vol || 0.1, audioCtx.currentTime);
+  gain.gain.linearRampToValueAtTime(0, audioCtx.currentTime + duration);
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.start(); osc.stop(audioCtx.currentTime + duration);
+  osc.onended = () => { osc.disconnect(); gain.disconnect(); };
+}
+
+function playSound(name) {
+  switch(name) {
+    case 'paddle': playTone(440, 0.05, 'square'); break;
+    case 'wall': playTone(220, 0.03, 'square'); break;
+    case 'score': playTone(660, 0.3, 'square', 220); break;
+    case 'powerup': playTone(330, 0.15, 'sine', 880, 0.08); break;
+    case 'sonar': playTone(600, 0.15, 'sine', 400, 0.04); break;
+    case 'win':
+      playTone(440, 0.15, 'square');
+      setTimeout(() => playTone(550, 0.15, 'square'), 150);
+      setTimeout(() => playTone(660, 0.3, 'square'), 300);
+      break;
+  }
+}
+
+// ── Collision ──
+let lastHitBy = 'p1';
+
+function checkPaddleCollision(ball, paddle, side) {
+  // AABB
+  if (side === 'left') {
+    if (ball.x - ball.r <= paddle.x + paddle.w &&
+        ball.x - ball.r >= paddle.x &&
+        ball.y >= paddle.y && ball.y <= paddle.y + paddle.h) {
+      ball.x = paddle.x + paddle.w + ball.r;
+      const relY = (ball.y - (paddle.y + paddle.h/2)) / (paddle.h/2);
+      const angle = relY * (Math.PI/3); // max 60 degrees
+      ball.hitCount++;
+      ball.speed *= 1.03;
+      clampBallSpeed(ball);
+      ball.vx = Math.cos(angle) * ball.speed;
+      ball.vy = Math.sin(angle) * ball.speed;
+      lastHitBy = 'p1';
+      return true;
+    }
+  } else {
+    if (ball.x + ball.r >= paddle.x &&
+        ball.x + ball.r <= paddle.x + paddle.w &&
+        ball.y >= paddle.y && ball.y <= paddle.y + paddle.h) {
+      ball.x = paddle.x - ball.r;
+      const relY = (ball.y - (paddle.y + paddle.h/2)) / (paddle.h/2);
+      const angle = relY * (Math.PI/3);
+      ball.hitCount++;
+      ball.speed *= 1.03;
+      clampBallSpeed(ball);
+      ball.vx = -Math.cos(angle) * ball.speed;
+      ball.vy = Math.sin(angle) * ball.speed;
+      lastHitBy = 'p2';
+      return true;
+    }
+  }
+  return false;
+}
+
+// ── Title Glow Cache ──
+const titleGlowLevels = [];
+function buildTitleGlowCache() {
+  const text = 'PONG';
+  const levels = [5, 10, 15, 20, 25];
+  for (const blur of levels) {
+    const tc = document.createElement('canvas');
+    tc.width = 400; tc.height = 80;
+    const tctx = tc.getContext('2d');
+    tctx.font = 'bold 64px monospace';
+    tctx.textAlign = 'center';
+    tctx.textBaseline = 'middle';
+    tctx.shadowColor = P1_COLOR;
+    tctx.shadowBlur = blur;
+    tctx.fillStyle = '#fff';
+    tctx.fillText(text, 200, 40);
+    tctx.fillText(text, 200, 40); // double pass for glow
+    titleGlowLevels.push(tc);
+  }
+}
+buildTitleGlowCache();
+
+// ── Menu Demo ──
+const demo = {
+  ball: makeBall(),
+  p1: makePaddle(PADDLE_MARGIN, P1_COLOR),
+  p2: makePaddle(W - PADDLE_MARGIN - PADDLE_W, P2_COLOR),
+};
+
+function initDemo() {
+  const angle = (Math.random() * 0.6 - 0.3);
+  const dir = Math.random() < 0.5 ? 1 : -1;
+  demo.ball = makeBall(W/2, H/2, Math.cos(angle)*200*dir, Math.sin(angle)*200);
+  demo.p1.y = H/2 - PADDLE_H/2;
+  demo.p2.y = H/2 - PADDLE_H/2;
+}
+initDemo();
+
+function updateDemo(dt) {
+  const b = demo.ball;
+  b.x += b.vx * dt; b.y += b.vy * dt;
+  if (b.y < BALL_R) { b.y = BALL_R; b.vy = -b.vy; }
+  if (b.y > H-BALL_R) { b.y = H-BALL_R; b.vy = -b.vy; }
+  // Simple AI for both paddles
+  for (const p of [demo.p1, demo.p2]) {
+    const center = p.y + p.h/2;
+    const diff = b.y - center;
+    if (Math.abs(diff) > 10) p.y += Math.sign(diff) * 200 * dt;
+    p.y = Math.max(0, Math.min(H - p.h, p.y));
+  }
+  // Paddle collisions
+  if (b.x - BALL_R <= demo.p1.x + demo.p1.w && b.vx < 0 &&
+      b.y >= demo.p1.y && b.y <= demo.p1.y + demo.p1.h) {
+    b.vx = -b.vx; b.x = demo.p1.x + demo.p1.w + BALL_R;
+  }
+  if (b.x + BALL_R >= demo.p2.x && b.vx > 0 &&
+      b.y >= demo.p2.y && b.y <= demo.p2.y + demo.p2.h) {
+    b.vx = -b.vx; b.x = demo.p2.x - BALL_R;
+  }
+  // Reset if scored
+  if (b.x < 0 || b.x > W) initDemo();
+  // Trail
+  b.trail.push({x: b.x, y: b.y});
+  if (b.trail.length > 10) b.trail.shift();
+}
+
+// ── Fireworks (win screen) ──
+const fireworks = { timer: 0 };
+
+// ── Game Loop ──
+let lastTime = 0;
+let titlePhase = 0;
+
+function gameLoop(timestamp) {
+  requestAnimationFrame(gameLoop);
+  if (!lastTime) { lastTime = timestamp; return; }
+  let dt = (timestamp - lastTime) / 1000;
+  lastTime = timestamp;
+  if (dt > 1/30) dt = 1/30; // cap to prevent physics blowup
+
+  rainbowPhase += dt * 3;
+
+  // Update rainbow colors if equipped
+  const paddleItem = shopItems.paddles.find(p => p.id === shop.equipped.paddle);
+  if (paddleItem && paddleItem.color === 'rainbow') {
+    P1_COLOR = getRainbowColor(rainbowPhase);
+    if (p1) { p1.color = P1_COLOR; p1.glowDirty = true; }
+  }
+  const ballItem = shopItems.balls.find(b => b.id === shop.equipped.ball);
+  if (ballItem && ballItem.color === 'rainbow') {
+    BALL_COLOR = getRainbowColor(rainbowPhase + 2);
+    ballGlowCanvas = null;
+  }
+
+  switch(game.state) {
+    case 'MENU': updateMenu(dt); drawMenu(); break;
+    case 'ARENA_SELECT': updateArenaSelect(dt); drawArenaSelect(); break;
+    case 'SHOP': updateShop(dt); drawShop(); break;
+    case 'PLAYING': updatePlaying(dt); drawGame(); break;
+    case 'PAUSED': drawGame(); drawPauseOverlay(); break;
+    case 'GAME_OVER': updateGameOver(dt); drawGame(); drawGameOver(); break;
+    case 'TOURNAMENT_ADVANCE': updateTournamentAdvance(dt); drawTournamentAdvance(); break;
+    case 'TOURNAMENT_LOSS': updateTournamentEnd(dt); drawTournamentLoss(); break;
+    case 'TOURNAMENT_WIN': updateTournamentEnd(dt); drawTournamentWin(); break;
+  }
+}
+
+// ── MENU ──
+function updateMenu(dt) {
+  titlePhase += dt;
+  updateDemo(dt);
+  if (keys['ArrowUp'] || keys['KeyW']) { game.menuSelection = Math.max(0, game.menuSelection - 1); keys['ArrowUp'] = false; keys['KeyW'] = false; }
+  if (keys['ArrowDown'] || keys['KeyS']) { game.menuSelection = Math.min(3, game.menuSelection + 1); keys['ArrowDown'] = false; keys['KeyS'] = false; }
+  if (keys['Enter']) {
+    keys['Enter'] = false;
+    if (game.menuSelection === 2) {
+      game.mode = 2;
+      game.arenaSelection = currentArena;
+      game.state = 'ARENA_SELECT';
+    } else if (game.menuSelection === 3) {
+      game.state = 'SHOP';
+      shop.category = 0;
+      shop.selection = 0;
+    } else {
+      game.mode = game.menuSelection;
+      game.arenaSelection = currentArena;
+      game.state = 'ARENA_SELECT';
+    }
+  }
+}
+
+function drawMenu() {
+  ctx.fillStyle = BG_COLOR;
+  ctx.fillRect(0, 0, W, H);
+  drawGrid();
+
+  // Demo rally in background (dim)
+  ctx.globalAlpha = 0.3;
+  drawPaddle(demo.p1);
+  drawPaddle(demo.p2);
+  drawBallTrail(demo.ball);
+  ctx.beginPath();
+  ctx.arc(demo.ball.x, demo.ball.y, BALL_R, 0, Math.PI*2);
+  ctx.fillStyle = BALL_COLOR;
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  // Title with breathing glow
+  const glowIdx = Math.floor((Math.sin(titlePhase * 2) * 0.5 + 0.5) * (titleGlowLevels.length - 1));
+  const tc = titleGlowLevels[glowIdx];
+  ctx.drawImage(tc, W/2 - 200, H/2 - 120);
+
+  // Subtitle
+  ctx.font = '18px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = P1_COLOR;
+  ctx.fillText('with twists', W/2, H/2 - 55);
+
+  // Menu options
+  const opts = ['1 PLAYER', '2 PLAYERS', 'TOURNAMENT', 'SHOP'];
+  for (let i = 0; i < 4; i++) {
+    const y = H/2 + 5 + i * 32;
+    const selected = game.menuSelection === i;
+    ctx.font = selected ? 'bold 22px monospace' : '20px monospace';
+    ctx.fillStyle = selected ? '#fff' : '#666';
+    if (selected) {
+      ctx.shadowColor = P1_COLOR;
+      ctx.shadowBlur = 15;
+    }
+    ctx.fillText(opts[i], W/2, y);
+    ctx.shadowBlur = 0;
+  }
+
+  // Coins
+  ctx.font = '14px monospace';
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#ffcc00';
+  ctx.fillText(`${shop.coins} coins`, W - 20, 25);
+
+  // Controls hint
+  ctx.font = '12px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#444';
+  ctx.fillText('W/S or Arrows to select \u2022 Enter to start', W/2, H - 30);
+}
+
+// ── SHOP ──
+function updateShop(dt) {
+  titlePhase += dt;
+  const items = shop.category === 0 ? shopItems.paddles : shopItems.balls;
+  const maxSel = items.length - 1;
+
+  if (keys['ArrowUp'] || keys['KeyW']) {
+    shop.selection = Math.max(0, shop.selection - 1);
+    keys['ArrowUp'] = false; keys['KeyW'] = false;
+  }
+  if (keys['ArrowDown'] || keys['KeyS']) {
+    shop.selection = Math.min(maxSel, shop.selection + 1);
+    keys['ArrowDown'] = false; keys['KeyS'] = false;
+  }
+  if (keys['ArrowLeft'] || keys['KeyA']) {
+    shop.category = 0; shop.selection = 0;
+    keys['ArrowLeft'] = false; keys['KeyA'] = false;
+  }
+  if (keys['ArrowRight'] || keys['KeyD']) {
+    shop.category = 1; shop.selection = 0;
+    keys['ArrowRight'] = false; keys['KeyD'] = false;
+  }
+  if (keys['Enter']) {
+    keys['Enter'] = false;
+    const item = items[shop.selection];
+    if (shop.owned.includes(item.id)) {
+      // Equip it
+      if (shop.category === 0) shop.equipped.paddle = item.id;
+      else shop.equipped.ball = item.id;
+      applyEquipped();
+      saveShop();
+      playSound('paddle');
+    } else if (shop.coins >= item.price) {
+      // Buy it
+      shop.coins -= item.price;
+      shop.owned.push(item.id);
+      // Auto-equip on purchase
+      if (shop.category === 0) shop.equipped.paddle = item.id;
+      else shop.equipped.ball = item.id;
+      applyEquipped();
+      saveShop();
+      playSound('powerup');
+    } else {
+      playSound('wall');
+    }
+  }
+  if (keys['Escape']) {
+    keys['Escape'] = false;
+    game.state = 'MENU';
+  }
+}
+
+function drawShop() {
+  ctx.fillStyle = BG_COLOR;
+  ctx.fillRect(0, 0, W, H);
+  drawGrid();
+
+  // Title
+  ctx.font = 'bold 32px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffcc00';
+  ctx.shadowColor = '#ffcc00';
+  ctx.shadowBlur = 10;
+  ctx.fillText('SHOP', W/2, 40);
+  ctx.shadowBlur = 0;
+
+  // Coins
+  ctx.font = '16px monospace';
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#ffcc00';
+  ctx.fillText(`${shop.coins} coins`, W - 20, 40);
+
+  // Category tabs
+  const cats = ['PADDLES', 'BALLS'];
+  for (let i = 0; i < 2; i++) {
+    const tx = W/2 - 100 + i * 200;
+    ctx.font = shop.category === i ? 'bold 18px monospace' : '16px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = shop.category === i ? '#fff' : '#555';
+    if (shop.category === i) {
+      ctx.shadowColor = '#ffcc00';
+      ctx.shadowBlur = 8;
+    }
+    ctx.fillText(cats[i], tx, 75);
+    ctx.shadowBlur = 0;
+  }
+
+  // Items list
+  const items = shop.category === 0 ? shopItems.paddles : shopItems.balls;
+  const listX = 100;
+  const listY = 100;
+  const rowH = 36;
+  const maxVisible = 10;
+  const startIdx = Math.max(0, shop.selection - maxVisible + 3);
+
+  for (let vi = 0; vi < maxVisible && startIdx + vi < items.length; vi++) {
+    const i = startIdx + vi;
+    const item = items[i];
+    const y = listY + vi * rowH;
+    const selected = i === shop.selection;
+    const owned = shop.owned.includes(item.id);
+    const equipped = (shop.category === 0 ? shop.equipped.paddle : shop.equipped.ball) === item.id;
+
+    // Selection highlight
+    if (selected) {
+      ctx.fillStyle = 'rgba(255,255,255,0.05)';
+      ctx.fillRect(listX - 10, y - 10, W - listX * 2 + 20, rowH - 2);
+      ctx.strokeStyle = '#ffcc0044';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(listX - 10, y - 10, W - listX * 2 + 20, rowH - 2);
+    }
+
+    // Color swatch
+    const swatchColor = item.color === 'rainbow' ? getRainbowColor(titlePhase * 3 + i) : item.color;
+    ctx.fillStyle = swatchColor;
+    ctx.shadowColor = swatchColor;
+    ctx.shadowBlur = selected ? 10 : 4;
+    if (shop.category === 0) {
+      ctx.fillRect(listX, y - 4, 8, 22);
+    } else {
+      // Ball preview
+      const ballStyle = item.style || 'normal';
+      drawBallPreview(listX + 8, y + 7, 7, swatchColor, ballStyle);
+    }
+    ctx.shadowBlur = 0;
+
+    // Name
+    ctx.font = selected ? 'bold 15px monospace' : '14px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = selected ? '#fff' : '#aaa';
+    ctx.fillText(item.name, listX + 30, y + 12);
+
+    // Status / price
+    ctx.textAlign = 'right';
+    const rx = W - listX;
+    if (equipped) {
+      ctx.fillStyle = P1_COLOR;
+      ctx.fillText('EQUIPPED', rx, y + 12);
+    } else if (owned) {
+      ctx.fillStyle = '#888';
+      ctx.fillText('OWNED', rx, y + 12);
+    } else {
+      ctx.fillStyle = shop.coins >= item.price ? '#ffcc00' : '#ff4444';
+      ctx.fillText(`${item.price} coins`, rx, y + 12);
+    }
+  }
+
+  // Preview area
+  // Controls
+  ctx.font = '11px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#555';
+  ctx.fillText('W/S: browse \u2022 A/D: category \u2022 Enter: buy/equip \u2022 ESC: back', W/2, H - 15);
+}
+
+function drawBallPreview(x, y, r, color, style) {
+  ctx.fillStyle = color;
+  switch(style) {
+    case 'star':
+      ctx.beginPath();
+      for (let i = 0; i < 5; i++) {
+        const a = -Math.PI/2 + i * Math.PI*2/5;
+        const a2 = a + Math.PI/5;
+        ctx.lineTo(x + Math.cos(a)*r, y + Math.sin(a)*r);
+        ctx.lineTo(x + Math.cos(a2)*r*0.4, y + Math.sin(a2)*r*0.4);
+      }
+      ctx.closePath(); ctx.fill();
+      break;
+    case 'ring':
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI*2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x, y, r*0.3, 0, Math.PI*2);
+      ctx.fill();
+      break;
+    case 'fire':
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI*2);
+      ctx.fill();
+      // little flame wisps
+      ctx.globalAlpha = 0.6;
+      ctx.fillStyle = '#ff8800';
+      ctx.beginPath();
+      ctx.arc(x - r*0.4, y - r*0.8, r*0.4, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = '#ffcc00';
+      ctx.beginPath();
+      ctx.arc(x + r*0.3, y - r*0.9, r*0.3, 0, Math.PI*2); ctx.fill();
+      ctx.globalAlpha = 1;
+      break;
+    default:
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI*2);
+      ctx.fill();
+  }
+}
+
+
+// ── ARENA SELECT ──
+function updateArenaSelect(dt) {
+  titlePhase += dt;
+  updateDemo(dt);
+  if (keys['ArrowLeft'] || keys['KeyA']) {
+    game.arenaSelection = (game.arenaSelection - 1 + arenas.length) % arenas.length;
+    keys['ArrowLeft'] = false; keys['KeyA'] = false;
+    playSound('paddle');
+  }
+  if (keys['ArrowRight'] || keys['KeyD']) {
+    game.arenaSelection = (game.arenaSelection + 1) % arenas.length;
+    keys['ArrowRight'] = false; keys['KeyD'] = false;
+    playSound('paddle');
+  }
+  if (keys['ArrowUp'] || keys['KeyW']) {
+    game.arenaSelection = (game.arenaSelection - 1 + arenas.length) % arenas.length;
+    keys['ArrowUp'] = false; keys['KeyW'] = false;
+    playSound('paddle');
+  }
+  if (keys['ArrowDown'] || keys['KeyS']) {
+    game.arenaSelection = (game.arenaSelection + 1) % arenas.length;
+    keys['ArrowDown'] = false; keys['KeyS'] = false;
+    playSound('paddle');
+  }
+  if (keys['Enter']) {
+    keys['Enter'] = false;
+    setArena(game.arenaSelection);
+    if (game.mode === 2) {
+      startTournament();
+    } else {
+      startGame();
+    }
+  }
+  if (keys['Escape']) {
+    keys['Escape'] = false;
+    game.state = 'MENU';
+  }
+}
+
+function drawArenaSelect() {
+  ctx.fillStyle = BG_COLOR;
+  ctx.fillRect(0, 0, W, H);
+  drawGrid();
+
+  // Title
+  ctx.font = 'bold 28px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#fff';
+  ctx.shadowColor = arenas[game.arenaSelection].color;
+  ctx.shadowBlur = 15;
+  ctx.fillText('SELECT ARENA', W/2, 45);
+  ctx.shadowBlur = 0;
+
+  // Arena preview (mini field)
+  const previewX = W/2 - 200, previewY = 70, previewW = 400, previewH = 250;
+  ctx.fillStyle = '#0a0a1a';
+  ctx.fillRect(previewX, previewY, previewW, previewH);
+  ctx.strokeStyle = '#222';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(previewX, previewY, previewW, previewH);
+
+  // Draw mini grid inside preview
+  ctx.strokeStyle = '#111122';
+  ctx.lineWidth = 1;
+  for (let x = previewX; x <= previewX + previewW; x += 20) {
+    ctx.beginPath(); ctx.moveTo(x, previewY); ctx.lineTo(x, previewY + previewH); ctx.stroke();
+  }
+  for (let y = previewY; y <= previewY + previewH; y += 20) {
+    ctx.beginPath(); ctx.moveTo(previewX, y); ctx.lineTo(previewX + previewW, y); ctx.stroke();
+  }
+
+  // Center line
+  ctx.setLineDash([4, 4]);
+  ctx.strokeStyle = '#222233';
+  ctx.beginPath();
+  ctx.moveTo(previewX + previewW/2, previewY);
+  ctx.lineTo(previewX + previewW/2, previewY + previewH);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Draw arena obstacles in preview (scaled)
+  const scaleX = previewW / W, scaleY = previewH / H;
+  const arena = arenas[game.arenaSelection];
+  const color = arena.color;
+
+  // Walls
+  for (const w of arena.walls) {
+    const sx = previewX + w.x * scaleX, sy = previewY + w.y * scaleY;
+    const sw = w.w * scaleX, sh = Math.max(w.h * scaleY, 2);
+    ctx.fillStyle = color + '40';
+    ctx.fillRect(sx, sy, sw, sh);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 8;
+    ctx.strokeRect(sx, sy, sw, sh);
+    ctx.shadowBlur = 0;
+  }
+
+  // Circles
+  for (const c of (arena.circles || [])) {
+    const cx = previewX + c.x * scaleX, cy = previewY + c.y * scaleY;
+    const cr = c.r * Math.min(scaleX, scaleY);
+    ctx.beginPath();
+    ctx.arc(cx, cy, cr, 0, Math.PI*2);
+    ctx.fillStyle = color + '30';
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 8;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+
+  // Mini paddles
+  ctx.fillStyle = P1_COLOR;
+  ctx.fillRect(previewX + PADDLE_MARGIN * scaleX, previewY + previewH/2 - 20, 4, 40);
+  ctx.fillStyle = P2_COLOR;
+  ctx.fillRect(previewX + previewW - PADDLE_MARGIN * scaleX - 4, previewY + previewH/2 - 20, 4, 40);
+
+  // Arena name
+  ctx.font = 'bold 24px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = color;
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 12;
+  ctx.fillText(arena.name, W/2, previewY + previewH + 35);
+  ctx.shadowBlur = 0;
+
+  // Description
+  ctx.font = '14px monospace';
+  ctx.fillStyle = '#888';
+  ctx.fillText(arena.desc, W/2, previewY + previewH + 58);
+
+  // Navigation arrows
+  ctx.font = 'bold 30px monospace';
+  ctx.fillStyle = '#555';
+  ctx.textAlign = 'center';
+  // Left arrow
+  ctx.fillText('<', previewX - 30, previewY + previewH/2 + 10);
+  // Right arrow
+  ctx.fillText('>', previewX + previewW + 30, previewY + previewH/2 + 10);
+
+  // Arena counter
+  ctx.font = '13px monospace';
+  ctx.fillStyle = '#555';
+  ctx.fillText(`${game.arenaSelection + 1} / ${arenas.length}`, W/2, previewY + previewH + 80);
+
+  // Mode indicator
+  const modeNames = ['1 PLAYER', '2 PLAYERS', 'TOURNAMENT'];
+  ctx.font = '12px monospace';
+  ctx.fillStyle = P1_COLOR;
+  ctx.fillText(modeNames[game.mode], W/2, previewY - 10);
+
+  // Controls
+  ctx.font = '12px monospace';
+  ctx.fillStyle = '#444';
+  ctx.fillText('Arrows/WASD to browse \u2022 Enter to play \u2022 ESC to go back', W/2, H - 20);
+}
+
+// ── START GAME ──
+function startGame() {
+  game.state = 'PLAYING';
+  game.timeScale = 1;
+  game.hitStopFrames = 0;
+  game.slowMoTimer = 0;
+  game.winScore = 7;
+  scores.p1 = 0; scores.p2 = 0;
+  scores.p1Pop = 0; scores.p2Pop = 0;
+  scores.coinsEarned = 0;
+  applyEquipped();
+  randomizeP2Color();
+  p1 = makePaddle(PADDLE_MARGIN, P1_COLOR);
+  p2 = makePaddle(W - PADDLE_MARGIN - PADDLE_W, P2_COLOR);
+  clearAllEffects();
+  resetBall(Math.random() < 0.5);
+  powerUps.items = [];
+  powerUps.spawnTimer = 3;
+  powerUps.activeEffects = [];
+  sonar.pings = [];
+  sonar.timer = 0;
+  lastHitBy = 'p1';
+  deactivateTwist();
+  twists.spawnTimer = 8 + Math.random() * 4;
+  twists.announceTimer = 0;
+  setArena(currentArena);
+}
+
+// ── TOURNAMENT ──
+function startTournament() {
+  tournament.round = 0;
+  tournament.results = [];
+  startTournamentRound();
+}
+
+function startTournamentRound() {
+  startGame();
+  game.mode = 2; // override back to tournament
+  game.winScore = 5; // shorter matches for tournament
+  setTournamentAI();
+}
+
+function setTournamentAI() {
+  // AI gets harder each round: 0=easiest, 2=hardest
+  const r = tournament.round;
+  ai.reactionDelay = [0.18, 0.12, 0.06][r];
+  ai.speedCap = PADDLE_SPEED * [0.65, 0.78, 0.90][r];
+  ai.errorRange = [60, 35, 15][r];
+}
+
+function onTournamentMatchEnd() {
+  const playerWon = game.winner === 1;
+  tournament.results.push({ won: playerWon, score: `${scores.p1}-${scores.p2}` });
+
+  if (!playerWon) {
+    game.state = 'TOURNAMENT_LOSS';
+    tournament.advanceTimer = 0;
+    playSound('score');
+  } else if (tournament.round >= 2) {
+    // Won the final!
+    game.state = 'TOURNAMENT_WIN';
+    tournament.advanceTimer = 0;
+    fireworks.timer = 0;
+    playSound('win');
+  } else {
+    game.state = 'TOURNAMENT_ADVANCE';
+    tournament.advanceTimer = 0;
+    playSound('win');
+  }
+}
+
+function updateTournamentAdvance(dt) {
+  tournament.advanceTimer += dt;
+  // Particles for celebration
+  fireworks.timer -= dt;
+  if (fireworks.timer <= 0) {
+    fireworks.timer = 0.4;
+    burstParticles(100 + Math.random()*(W-200), 50+Math.random()*(H-200), 12, P1_COLOR, 200, 3);
+  }
+  for (const p of particles) {
+    if (!p.alive) continue;
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    p.life -= dt;
+    if (p.life <= 0) p.alive = false;
+  }
+  if (keys['Enter'] && tournament.advanceTimer > 0.5) {
+    keys['Enter'] = false;
+    tournament.round++;
+    startTournamentRound();
+  }
+}
+
+function updateTournamentEnd(dt) {
+  tournament.advanceTimer += dt;
+  fireworks.timer -= dt;
+  if (fireworks.timer <= 0 && game.state === 'TOURNAMENT_WIN') {
+    fireworks.timer = 0.3;
+    const colors = [P1_COLOR, '#ffcc00', '#ff66aa'];
+    burstParticles(100+Math.random()*(W-200), 50+Math.random()*(H-200), 15, colors[Math.floor(Math.random()*3)], 250, 3);
+  }
+  for (const p of particles) {
+    if (!p.alive) continue;
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    p.life -= dt;
+    if (p.life <= 0) p.alive = false;
+  }
+  if (keys['Enter'] && tournament.advanceTimer > 0.5) {
+    keys['Enter'] = false;
+    game.state = 'MENU';
+    initDemo();
+  }
+}
+
+function drawTournamentAdvance() {
+  ctx.fillStyle = BG_COLOR;
+  ctx.fillRect(0, 0, W, H);
+  drawGrid();
+
+  // Particles
+  for (const p of particles) {
+    if (!p.alive) continue;
+    ctx.globalAlpha = p.life / p.maxLife;
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x - p.size/2, p.y - p.size/2, p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+
+  // Round won
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 32px monospace';
+  ctx.shadowColor = P1_COLOR;
+  ctx.shadowBlur = 15;
+  ctx.fillStyle = P1_COLOR;
+  ctx.fillText(`${tournament.roundNames[tournament.round]}`, W/2, 80);
+  ctx.shadowBlur = 0;
+
+  ctx.font = '20px monospace';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('YOU WIN!', W/2, 120);
+
+  // Bracket
+  drawBracket();
+
+  ctx.font = '16px monospace';
+  ctx.fillStyle = '#888';
+  if (scores.coinsEarned > 0) {
+    ctx.font = '14px monospace';
+    ctx.fillStyle = '#ffcc00';
+    ctx.fillText(`+${scores.coinsEarned} coins`, W/2, H - 60);
+  }
+  ctx.fillText('Press ENTER to continue', W/2, H - 40);
+}
+
+function drawTournamentLoss() {
+  ctx.fillStyle = BG_COLOR;
+  ctx.fillRect(0, 0, W, H);
+  drawGrid();
+
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 32px monospace';
+  ctx.shadowColor = P2_COLOR;
+  ctx.shadowBlur = 15;
+  ctx.fillStyle = P2_COLOR;
+  ctx.fillText('ELIMINATED', W/2, 80);
+  ctx.shadowBlur = 0;
+
+  ctx.font = '18px monospace';
+  ctx.fillStyle = '#aaa';
+  ctx.fillText(`You lost in the ${tournament.roundNames[tournament.round]}`, W/2, 120);
+
+  drawBracket();
+
+  if (scores.coinsEarned > 0) {
+    ctx.font = '14px monospace';
+    ctx.fillStyle = '#ffcc00';
+    ctx.fillText(`+${scores.coinsEarned} coins`, W/2, H - 60);
+  }
+  ctx.font = '16px monospace';
+  ctx.fillStyle = '#888';
+  ctx.fillText('Press ENTER for menu', W/2, H - 40);
+}
+
+function drawTournamentWin() {
+  ctx.fillStyle = BG_COLOR;
+  ctx.fillRect(0, 0, W, H);
+  drawGrid();
+
+  // Particles
+  for (const p of particles) {
+    if (!p.alive) continue;
+    ctx.globalAlpha = p.life / p.maxLife;
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x - p.size/2, p.y - p.size/2, p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 40px monospace';
+  ctx.shadowColor = '#ffcc00';
+  ctx.shadowBlur = 25;
+  ctx.fillStyle = '#ffcc00';
+  ctx.fillText('CHAMPION!', W/2, 80);
+  ctx.shadowBlur = 0;
+
+  ctx.font = '18px monospace';
+  ctx.fillStyle = P1_COLOR;
+  ctx.fillText('You won the tournament!', W/2, 115);
+
+  drawBracket();
+
+  if (scores.coinsEarned > 0) {
+    ctx.font = '14px monospace';
+    ctx.fillStyle = '#ffcc00';
+    ctx.fillText(`+${scores.coinsEarned} coins`, W/2, H - 60);
+  }
+  ctx.font = '16px monospace';
+  ctx.fillStyle = '#888';
+  ctx.fillText('Press ENTER for menu', W/2, H - 40);
+}
+
+function drawBracket() {
+  const cx = W / 2;
+  const startY = 160;
+  const rowH = 55;
+  const colW = 180;
+
+  // Bracket layout:
+  // QF ── SEMI ── FINAL
+
+  const slots = [
+    { label: 'QUARTER', x: cx - colW, y: startY + rowH, round: 0 },
+    { label: 'SEMI', x: cx, y: startY + rowH, round: 1 },
+    { label: 'FINAL', x: cx + colW, y: startY + rowH, round: 2 },
+  ];
+
+  ctx.lineWidth = 2;
+
+  // Draw connecting lines
+  ctx.strokeStyle = '#333';
+  // QF to Semi
+  ctx.beginPath();
+  ctx.moveTo(slots[0].x + 60, slots[0].y + 12);
+  ctx.lineTo(slots[1].x - 60, slots[1].y + 12);
+  ctx.stroke();
+  // Semi to Final
+  ctx.beginPath();
+  ctx.moveTo(slots[1].x + 60, slots[1].y + 12);
+  ctx.lineTo(slots[2].x - 60, slots[2].y + 12);
+  ctx.stroke();
+
+  // Draw slots
+  for (const slot of slots) {
+    const r = slot.round;
+    let status = 'upcoming'; // upcoming, won, lost, current
+    if (r < tournament.results.length) {
+      status = tournament.results[r].won ? 'won' : 'lost';
+    } else if (r === tournament.round) {
+      status = 'current';
+    }
+
+    // Box
+    const bw = 110, bh = 42;
+    const bx = slot.x - bw/2, by = slot.y - 8;
+    ctx.fillStyle = status === 'current' ? '#1a1a3a' : '#111125';
+    ctx.strokeStyle = status === 'won' ? P1_COLOR : status === 'lost' ? P2_COLOR : status === 'current' ? '#ffffff55' : '#333';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeRect(bx, by, bw, bh);
+
+    // Round name
+    ctx.font = '10px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#666';
+    ctx.fillText(slot.label, slot.x, slot.y + 2);
+
+    // Matchup / result
+    ctx.font = '12px monospace';
+    if (status === 'won') {
+      ctx.fillStyle = P1_COLOR;
+      ctx.fillText(`YOU ${tournament.results[r].score}`, slot.x, slot.y + 20);
+    } else if (status === 'lost') {
+      ctx.fillStyle = P2_COLOR;
+      ctx.fillText(`YOU ${tournament.results[r].score}`, slot.x, slot.y + 20);
+    } else if (status === 'current') {
+      ctx.fillStyle = '#fff';
+      ctx.fillText(`vs ${tournament.opponentNames[r]}`, slot.x, slot.y + 20);
+    } else {
+      ctx.fillStyle = '#555';
+      ctx.fillText(`vs ${tournament.opponentNames[r]}`, slot.x, slot.y + 20);
+    }
+  }
+}
+
+// ── PLAYING ──
+function updatePlaying(dt) {
+  // Pause
+  if (keys['Escape'] || keys['KeyP']) {
+    keys['Escape'] = false; keys['KeyP'] = false;
+    game.state = 'PAUSED';
+    return;
+  }
+
+  // Time scale
+  if (game.hitStopFrames > 0) {
+    game.hitStopFrames--;
+    game.timeScale = 0;
+    if (game.hitStopFrames <= 0) game.timeScale = 1;
+  } else if (game.slowMoTimer > 0) {
+    game.slowMoTimer -= dt;
+    game.timeScale = 0.2;
+    if (game.slowMoTimer <= 0) game.timeScale = 1;
+  } else {
+    game.timeScale = 1;
+  }
+
+  const gdt = dt * game.timeScale;
+
+  // Paddles (reverse twist swaps controls)
+  const p1Up = twists.reverse ? 'KeyS' : 'KeyW';
+  const p1Down = twists.reverse ? 'KeyW' : 'KeyS';
+  if (keys[p1Up]) p1.y -= PADDLE_SPEED * gdt;
+  if (keys[p1Down]) p1.y += PADDLE_SPEED * gdt;
+  p1.y = Math.max(0, Math.min(H - p1.h, p1.y));
+
+  if (game.mode === 1) {
+    const p2Up = twists.reverse ? 'ArrowDown' : 'ArrowUp';
+    const p2Down = twists.reverse ? 'ArrowUp' : 'ArrowDown';
+    if (keys[p2Up]) p2.y -= PADDLE_SPEED * gdt;
+    if (keys[p2Down]) p2.y += PADDLE_SPEED * gdt;
+    p2.y = Math.max(0, Math.min(H - p2.h, p2.y));
+  } else {
+    updateAI(gdt);
+  }
+
+  // Balls
+  for (let bi = balls.length - 1; bi >= 0; bi--) {
+    const b = balls[bi];
+
+    // Move
+    b.x += b.vx * gdt;
+    b.y += b.vy * gdt;
+
+    // Curve
+    if (b.curveActive) {
+      b.curvePhase += gdt * 8;
+      b.y += Math.sin(b.curvePhase) * 120 * gdt;
+    }
+
+    // Twist: gravity
+    if (twists.gravity !== 0) {
+      b.vy += twists.gravity * gdt;
+    }
+
+    // Twist: wind
+    if (twists.windX !== 0) {
+      b.vx += twists.windX * gdt;
+    }
+
+    // Wall bounce / portals
+    if (twists.portals) {
+      if (b.y - b.r < 0) { b.y = H - b.r - 1; }
+      if (b.y + b.r > H) { b.y = b.r + 1; }
+    } else {
+      if (b.y - b.r < 0) {
+        b.y = b.r;
+        b.vy = Math.abs(b.vy);
+        coneParticles(b.x, b.r, 8, Math.PI/2, Math.PI/2, '#fff', 100);
+        playSound('wall');
+        if (twists.lightning) lightningTeleport(b);
+      }
+      if (b.y + b.r > H) {
+        b.y = H - b.r;
+        b.vy = -Math.abs(b.vy);
+        coneParticles(b.x, H - b.r, 8, -Math.PI/2, Math.PI/2, '#fff', 100);
+        playSound('wall');
+        if (twists.lightning) lightningTeleport(b);
+      }
+    }
+
+    // Twist: bumper collisions
+    for (const bmp of twists.bumpers) {
+      const dx = b.x - bmp.x, dy = b.y - bmp.y;
+      const dist = Math.sqrt(dx*dx + dy*dy);
+      if (dist < b.r + bmp.r) {
+        // Reflect ball off bumper
+        const nx = dx / dist, ny = dy / dist;
+        const dot = b.vx * nx + b.vy * ny;
+        b.vx -= 2 * dot * nx;
+        b.vy -= 2 * dot * ny;
+        b.x = bmp.x + nx * (b.r + bmp.r + 1);
+        b.y = bmp.y + ny * (b.r + bmp.r + 1);
+        burstParticles(bmp.x + nx * bmp.r, bmp.y + ny * bmp.r, 6, '#44ff88', 120);
+        playSound('wall');
+      }
+    }
+
+    // Arena wall collisions
+    checkWallCollision(b);
+
+    // Paddle collisions
+    if (b.vx < 0 && checkPaddleCollision(b, p1, 'left')) {
+      onPaddleHit(b, p1);
+    }
+    if (b.vx > 0 && checkPaddleCollision(b, p2, 'right')) {
+      onPaddleHit(b, p2);
+    }
+
+    // Scoring
+    if (b.x < -BALL_R * 2) {
+      if (b.primary) {
+        onScore('p2');
+      } else {
+        balls.splice(bi, 1);
+      }
+      continue;
+    }
+    if (b.x > W + BALL_R * 2) {
+      if (b.primary) {
+        onScore('p1');
+      } else {
+        balls.splice(bi, 1);
+      }
+      continue;
+    }
+
+    // Trail
+    b.trail.push({x: b.x, y: b.y});
+    const maxTrail = 5 + Math.min(b.hitCount, 20);
+    while (b.trail.length > maxTrail) b.trail.shift();
+  }
+
+  // Power-up collisions
+  for (let i = powerUps.items.length - 1; i >= 0; i--) {
+    const pu = powerUps.items[i];
+    for (const b of balls) {
+      const dx = b.x - pu.x, dy = b.y - pu.y;
+      if (dx*dx + dy*dy < (b.r + PU_RADIUS) * (b.r + PU_RADIUS)) {
+        burstParticles(pu.x, pu.y, 15, PU_COLORS[pu.type], 200);
+        activatePowerUp(pu, lastHitBy);
+        powerUps.items.splice(i, 1);
+        break;
+      }
+    }
+  }
+
+  // Power-up spawn timer
+  powerUps.spawnTimer -= dt;
+  if (powerUps.spawnTimer <= 0 && game.timeScale > 0) {
+    spawnPowerUp();
+  }
+
+  // Power-up lifetime
+  for (let i = powerUps.items.length - 1; i >= 0; i--) {
+    const pu = powerUps.items[i];
+    pu.fadeIn = Math.min(1, pu.fadeIn + dt * 2);
+    pu.bobPhase += dt * 3;
+    pu.pulsePhase += dt * 2;
+    pu.life -= dt;
+    if (pu.life <= 0) powerUps.items.splice(i, 1);
+  }
+
+  // Active effect timers
+  for (let i = powerUps.activeEffects.length - 1; i >= 0; i--) {
+    const eff = powerUps.activeEffects[i];
+    eff.timer -= dt;
+    if (eff.timer <= 0) {
+      removeEffect(eff);
+      powerUps.activeEffects.splice(i, 1);
+    }
+  }
+
+  // Ghost ball sonar
+  const ghostActive = powerUps.activeEffects.some(e => e.type === 'ghost');
+  if (ghostActive) {
+    sonar.timer -= dt;
+    if (sonar.timer <= 0 && balls.length > 0) {
+      sonar.timer = sonar.interval;
+      const b = balls[0];
+      sonar.pings.push({ x: b.x, y: b.y, radius: 0, maxRadius: 120, life: 0.6, maxLife: 0.6 });
+      playSound('sonar');
+    }
+  }
+  for (let i = sonar.pings.length - 1; i >= 0; i--) {
+    const p = sonar.pings[i];
+    p.radius += 200 * dt;
+    p.life -= dt;
+    if (p.life <= 0) sonar.pings.splice(i, 1);
+  }
+
+  // Particles
+  for (const p of particles) {
+    if (!p.alive) continue;
+    p.x += p.vx * gdt;
+    p.y += p.vy * gdt;
+    p.life -= dt; // particles use real dt for consistent fadeout
+    if (p.life <= 0) p.alive = false;
+  }
+
+  // Effects decay
+  effects.shakeIntensity *= Math.pow(0.001, dt); // fast decay
+  if (effects.shakeIntensity < 0.5) effects.shakeIntensity = 0;
+  effects.shakeX = (Math.random() - 0.5) * effects.shakeIntensity;
+  effects.shakeY = (Math.random() - 0.5) * effects.shakeIntensity;
+  effects.flashAlpha *= Math.pow(0.0001, dt);
+  if (effects.flashAlpha < 0.01) effects.flashAlpha = 0;
+  effects.colorWashAlpha *= Math.pow(0.001, dt);
+  if (effects.colorWashAlpha < 0.01) effects.colorWashAlpha = 0;
+
+  // Score pop decay
+  scores.p1Pop *= Math.pow(0.001, dt);
+  scores.p2Pop *= Math.pow(0.001, dt);
+  if (scores.p1Pop < 0.01) scores.p1Pop = 0;
+  if (scores.p2Pop < 0.01) scores.p2Pop = 0;
+
+  // Speed lines
+  for (let i = effects.speedLines.length - 1; i >= 0; i--) {
+    const sl = effects.speedLines[i];
+    sl.life -= dt;
+    if (sl.life <= 0) effects.speedLines.splice(i, 1);
+  }
+
+  // Twist timer
+  if (twists.active) {
+    twists.timer -= dt;
+    if (twists.timer <= 0) {
+      deactivateTwist();
+      twists.spawnTimer = 6 + Math.random() * 6;
+    }
+  } else {
+    twists.spawnTimer -= dt;
+    if (twists.spawnTimer <= 0) {
+      activateTwist();
+    }
+  }
+  if (twists.announceTimer > 0) twists.announceTimer -= dt;
+}
+
+function onPaddleHit(ball, paddle) {
+  playSound('paddle');
+  coneParticles(ball.x, ball.y, 10, ball.vx > 0 ? 0 : Math.PI, Math.PI/2, paddle.color, 150);
+
+  // Hit-stop on every paddle hit
+  game.hitStopFrames = 3;
+
+  // Flash + shake on powerful hits
+  if (ball.speed > 500) {
+    effects.flashAlpha = 0.3;
+    effects.shakeIntensity = Math.min(ball.speed / 50, 12);
+  } else {
+    effects.shakeIntensity = Math.max(effects.shakeIntensity, 3);
+  }
+
+  // Speed lines
+  if (ball.speed > 400) {
+    for (let i = 0; i < 5; i++) {
+      effects.speedLines.push({
+        x: ball.x + (Math.random()-0.5)*10,
+        y: ball.y + (Math.random()-0.5)*30,
+        dx: -ball.vx * 0.3, dy: (Math.random()-0.5)*30,
+        life: 0.15,
+      });
+    }
+  }
+
+  // Power-up check: collide with power-ups on hit
+  // (already handled in main loop)
+}
+
+function onScore(scorer) {
+  const color = scorer === 'p1' ? P1_COLOR : P2_COLOR;
+  const ballX = scorer === 'p1' ? W : 0;
+
+  // Particles
+  burstParticles(ballX, balls[0] ? balls[0].y : H/2, 30, color, 300, 4);
+
+  // Score
+  if (scorer === 'p1') { scores.p1++; scores.p1Pop = 1; addCoins(1); scores.coinsEarned++; }
+  else { scores.p2++; scores.p2Pop = 1; }
+
+  // Effects
+  game.slowMoTimer = game.slowMoDuration;
+  effects.colorWashSide = scorer === 'p1' ? 1 : 2;
+  effects.colorWashAlpha = 0.25;
+  effects.shakeIntensity = 8;
+
+  playSound('score');
+
+  // Clear active effects
+  clearAllEffects();
+
+  // Check win
+  if (scores.p1 >= game.winScore || scores.p2 >= game.winScore) {
+    game.winner = scores.p1 >= game.winScore ? 1 : 2;
+    if (game.winner === 1) {
+      const bonus = game.mode === 2 ? 10 : 5;
+      addCoins(bonus);
+      scores.coinsEarned += bonus;
+    }
+    if (game.mode === 2) {
+      onTournamentMatchEnd();
+    } else {
+      game.state = 'GAME_OVER';
+      fireworks.timer = 0;
+      playSound('win');
+    }
+    return;
+  }
+
+  // Reset ball toward scorer's opponent
+  resetBall(scorer === 'p2');
+}
+
+// ── DRAW GAME ──
+function drawGame() {
+  ctx.save();
+  ctx.translate(effects.shakeX, effects.shakeY);
+
+  // Background
+  ctx.fillStyle = BG_COLOR;
+  ctx.fillRect(-10, -10, W+20, H+20);
+  drawGrid();
+
+  // Center line
+  ctx.setLineDash([8, 8]);
+  ctx.strokeStyle = '#222233';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(W/2, 0);
+  ctx.lineTo(W/2, H);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Twist visuals
+  // Bumpers
+  for (const bmp of twists.bumpers) {
+    ctx.beginPath();
+    ctx.arc(bmp.x, bmp.y, bmp.r, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(68,255,136,0.15)';
+    ctx.fill();
+    ctx.strokeStyle = '#44ff88';
+    ctx.lineWidth = 2;
+    ctx.shadowColor = '#44ff88';
+    ctx.shadowBlur = 8;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+
+  // Arena obstacles
+  drawArenaObstacles();
+
+  // Portal edges
+  if (twists.portals) {
+    ctx.globalAlpha = 0.4 + Math.sin(rainbowPhase * 4) * 0.2;
+    const portalGrd1 = ctx.createLinearGradient(0, 0, 0, 15);
+    portalGrd1.addColorStop(0, '#8844ff'); portalGrd1.addColorStop(1, 'transparent');
+    ctx.fillStyle = portalGrd1;
+    ctx.fillRect(0, 0, W, 15);
+    const portalGrd2 = ctx.createLinearGradient(0, H, 0, H - 15);
+    portalGrd2.addColorStop(0, '#8844ff'); portalGrd2.addColorStop(1, 'transparent');
+    ctx.fillStyle = portalGrd2;
+    ctx.fillRect(0, H - 15, W, 15);
+    ctx.globalAlpha = 1;
+  }
+
+  // Wind indicator
+  if (twists.windX !== 0) {
+    ctx.globalAlpha = 0.25;
+    ctx.font = '20px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#44ccff';
+    const arrow = twists.windX > 0 ? '>>> WIND >>>' : '<<< WIND <<<';
+    ctx.fillText(arrow, W/2, H - 8);
+    ctx.globalAlpha = 1;
+  }
+
+  // Twist announcement
+  if (twists.announceTimer > 0) {
+    const twistInfo = TWIST_TYPES.find(t => t.name === twists.announceName);
+    const tc = twistInfo ? twistInfo.color : '#fff';
+    const scale = twists.announceTimer > 1.5 ? (2 - twists.announceTimer) * 2 : 1;
+    const alpha = Math.min(1, twists.announceTimer);
+    ctx.globalAlpha = alpha;
+    ctx.save();
+    ctx.translate(W/2, H/2);
+    ctx.scale(Math.min(scale, 1.2), Math.min(scale, 1.2));
+    ctx.font = 'bold 36px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = tc;
+    ctx.shadowBlur = 20;
+    ctx.fillStyle = tc;
+    ctx.fillText(twists.announceName, 0, 0);
+    ctx.shadowBlur = 0;
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  // Active twist indicator (top center)
+  if (twists.active && twists.announceTimer <= 0) {
+    const twistInfo = TWIST_TYPES.find(t => t.name === twists.active);
+    const tc = twistInfo ? twistInfo.color : '#fff';
+    ctx.font = '11px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = tc;
+    ctx.globalAlpha = 0.6;
+    ctx.fillText(`${twists.active} ${twists.timer.toFixed(0)}s`, W/2, H - 8);
+    ctx.globalAlpha = 1;
+  }
+
+  // Color wash
+  if (effects.colorWashAlpha > 0) {
+    const washColor = effects.colorWashSide === 1 ? P1_COLOR : P2_COLOR;
+    ctx.globalAlpha = effects.colorWashAlpha;
+    const grd = ctx.createLinearGradient(
+      effects.colorWashSide === 1 ? 0 : W, 0,
+      effects.colorWashSide === 1 ? W/2 : W/2, 0
+    );
+    grd.addColorStop(0, washColor);
+    grd.addColorStop(1, 'transparent');
+    ctx.fillStyle = grd;
+    ctx.fillRect(0, 0, W, H);
+    ctx.globalAlpha = 1;
+  }
+
+  // Sonar pings
+  for (const ping of sonar.pings) {
+    ctx.globalAlpha = (ping.life / ping.maxLife) * 0.4;
+    ctx.strokeStyle = '#aaddff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(ping.x, ping.y, ping.radius, 0, Math.PI*2);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // Power-ups
+  for (const pu of powerUps.items) {
+    drawPowerUp(pu);
+  }
+
+  // Paddles
+  updatePaddleGlow(p1);
+  updatePaddleGlow(p2);
+  drawPaddle(p1);
+  drawPaddle(p2);
+
+  // Balls
+  const equippedBallItem = shopItems.balls.find(bi => bi.id === shop.equipped.ball);
+  const ballStyle = equippedBallItem ? (equippedBallItem.style || 'normal') : 'normal';
+  for (const b of balls) {
+    drawBallTrail(b);
+    ctx.globalAlpha = b.ghostAlpha;
+    if (ballStyle === 'normal') {
+      const gc = getBallGlow();
+      ctx.drawImage(gc, b.x - gc.width/2, b.y - gc.height/2);
+    } else {
+      ctx.shadowColor = BALL_COLOR;
+      ctx.shadowBlur = 12;
+      drawBallPreview(b.x, b.y, b.r, BALL_COLOR, ballStyle);
+      ctx.shadowBlur = 0;
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // Speed lines
+  for (const sl of effects.speedLines) {
+    ctx.globalAlpha = sl.life / 0.15;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(sl.x, sl.y);
+    ctx.lineTo(sl.x + sl.dx, sl.y + sl.dy);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // Particles
+  for (const p of particles) {
+    if (!p.alive) continue;
+    ctx.globalAlpha = p.life / p.maxLife;
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x - p.size/2, p.y - p.size/2, p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+
+  // HUD
+  drawHUD();
+
+  // Flash frame
+  if (effects.flashAlpha > 0) {
+    ctx.globalAlpha = effects.flashAlpha;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+    ctx.globalAlpha = 1;
+  }
+
+  // Active effects indicators
+  drawActiveEffects();
+
+  ctx.restore();
+}
+
+function drawGrid() {
+  ctx.strokeStyle = '#111122';
+  ctx.lineWidth = 1;
+  const spacing = 40;
+  for (let x = 0; x <= W; x += spacing) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+  }
+  for (let y = 0; y <= H; y += spacing) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+}
+
+function drawPaddle(p) {
+  if (p.glowCanvas) {
+    ctx.drawImage(p.glowCanvas, p.x - 30, p.y - 30);
+  } else {
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x, p.y, p.w, p.h);
+  }
+}
+
+function drawBallTrail(b) {
+  for (let i = 0; i < b.trail.length; i++) {
+    const t = b.trail[i];
+    const alpha = (i / b.trail.length) * 0.5 * (b.ghostAlpha || 1);
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = BALL_COLOR;
+    const r = BALL_R * (i / b.trail.length) * 0.8;
+    ctx.beginPath();
+    ctx.arc(t.x, t.y, r, 0, Math.PI*2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawHUD() {
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+
+  // P1 score
+  const p1Scale = 1 + scores.p1Pop * 0.5;
+  ctx.save();
+  ctx.translate(W/4, 30);
+  ctx.scale(p1Scale, p1Scale);
+  ctx.font = 'bold 48px monospace';
+  ctx.fillStyle = P1_COLOR;
+  ctx.shadowColor = P1_COLOR;
+  ctx.shadowBlur = 10;
+  ctx.fillText(scores.p1.toString(), 0, 0);
+  ctx.shadowBlur = 0;
+  ctx.restore();
+
+  // P2 score
+  const p2Scale = 1 + scores.p2Pop * 0.5;
+  ctx.save();
+  ctx.translate(3*W/4, 30);
+  ctx.scale(p2Scale, p2Scale);
+  ctx.font = 'bold 48px monospace';
+  ctx.fillStyle = P2_COLOR;
+  ctx.shadowColor = P2_COLOR;
+  ctx.shadowBlur = 10;
+  ctx.fillText(scores.p2.toString(), 0, 0);
+  ctx.shadowBlur = 0;
+  ctx.restore();
+
+  // Tournament round indicator
+  if (game.mode === 2) {
+    ctx.font = '12px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#ffcc00';
+    ctx.fillText(tournament.roundNames[tournament.round] + '  vs ' + tournament.opponentNames[tournament.round], W/2, 10);
+  }
+}
+
+function drawActiveEffects() {
+  ctx.font = '11px monospace';
+  ctx.textAlign = 'left';
+  let y = H - 15;
+  for (const eff of powerUps.activeEffects) {
+    ctx.fillStyle = PU_COLORS[eff.type];
+    ctx.globalAlpha = 0.7;
+    ctx.fillText(`${eff.type} ${eff.timer.toFixed(1)}s`, 10, y);
+    y -= 14;
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawPowerUp(pu) {
+  const bobY = Math.sin(pu.bobPhase) * 5;
+  const alpha = pu.fadeIn * (pu.life < 2 ? pu.life / 2 : 1);
+  ctx.save();
+  ctx.translate(pu.x, pu.y + bobY);
+  ctx.globalAlpha = alpha;
+
+  // Pulse ring
+  const pulseR = PU_RADIUS + Math.sin(pu.pulsePhase) * 5 + 5;
+  ctx.strokeStyle = PU_COLORS[pu.type];
+  ctx.lineWidth = 1;
+  ctx.globalAlpha = alpha * 0.3;
+  ctx.beginPath();
+  ctx.arc(0, 0, pulseR, 0, Math.PI*2);
+  ctx.stroke();
+
+  // Background circle
+  ctx.globalAlpha = alpha * 0.2;
+  ctx.fillStyle = PU_COLORS[pu.type];
+  ctx.beginPath();
+  ctx.arc(0, 0, PU_RADIUS, 0, Math.PI*2);
+  ctx.fill();
+
+  // Border
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = PU_COLORS[pu.type];
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(0, 0, PU_RADIUS, 0, Math.PI*2);
+  ctx.stroke();
+
+  // Icon
+  ctx.fillStyle = PU_COLORS[pu.type];
+  ctx.strokeStyle = PU_COLORS[pu.type];
+  ctx.lineWidth = 2;
+  drawPowerUpIcon(pu.type);
+
+  ctx.globalAlpha = 1;
+  ctx.restore();
+}
+
+function drawPowerUpIcon(type) {
+  switch(type) {
+    case 'speed': // Arrow/chevron
+      ctx.beginPath();
+      ctx.moveTo(-5, -6); ctx.lineTo(5, 0); ctx.lineTo(-5, 6);
+      ctx.stroke();
+      break;
+    case 'big': // Up arrow
+      ctx.beginPath();
+      ctx.moveTo(0, -7); ctx.lineTo(5, 0); ctx.lineTo(-5, 0);
+      ctx.closePath(); ctx.fill();
+      ctx.fillRect(-1.5, 0, 3, 7);
+      break;
+    case 'shrink': // Down arrow
+      ctx.beginPath();
+      ctx.moveTo(0, 7); ctx.lineTo(5, 0); ctx.lineTo(-5, 0);
+      ctx.closePath(); ctx.fill();
+      ctx.fillRect(-1.5, -7, 3, 7);
+      break;
+    case 'multi': // 3 dots
+      for (const [dx, dy] of [[0,-5],[-4,4],[4,4]]) {
+        ctx.beginPath();
+        ctx.arc(dx, dy, 2.5, 0, Math.PI*2);
+        ctx.fill();
+      }
+      break;
+    case 'curve': // Wave/sine
+      ctx.beginPath();
+      ctx.moveTo(-8, 0);
+      for (let x = -8; x <= 8; x++) {
+        ctx.lineTo(x, Math.sin(x * 0.8) * 5);
+      }
+      ctx.stroke();
+      break;
+    case 'ghost': // Eye
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 8, 5, 0, 0, Math.PI*2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.5, 0, Math.PI*2);
+      ctx.fill();
+      break;
+  }
+}
+
+// ── PAUSE ──
+function drawPauseOverlay() {
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.font = 'bold 40px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('PAUSED', W/2, H/2 - 10);
+  ctx.font = '16px monospace';
+  ctx.fillStyle = '#888';
+  ctx.fillText('Press ESC or P to resume', W/2, H/2 + 30);
+
+  if (keys['Escape'] || keys['KeyP']) {
+    keys['Escape'] = false; keys['KeyP'] = false;
+    game.state = 'PLAYING';
+  }
+}
+
+// ── GAME OVER ──
+function updateGameOver(dt) {
+  fireworks.timer -= dt;
+  if (fireworks.timer <= 0) {
+    fireworks.timer = 0.3 + Math.random() * 0.4;
+    const color = game.winner === 1 ? P1_COLOR : P2_COLOR;
+    burstParticles(
+      100 + Math.random() * (W - 200),
+      50 + Math.random() * (H - 200),
+      20, color, 250, 3
+    );
+  }
+
+  // Particles still decay
+  for (const p of particles) {
+    if (!p.alive) continue;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.life -= dt;
+    if (p.life <= 0) p.alive = false;
+  }
+
+  if (keys['Enter']) {
+    keys['Enter'] = false;
+    game.state = 'MENU';
+    initDemo();
+  }
+}
+
+function drawGameOver() {
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillRect(0, 0, W, H);
+
+  // Particles on top
+  for (const p of particles) {
+    if (!p.alive) continue;
+    ctx.globalAlpha = p.life / p.maxLife;
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x - p.size/2, p.y - p.size/2, p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+
+  const color = game.winner === 1 ? P1_COLOR : P2_COLOR;
+  ctx.font = 'bold 42px monospace';
+  ctx.textAlign = 'center';
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 20;
+  ctx.fillStyle = color;
+  ctx.fillText(`PLAYER ${game.winner} WINS`, W/2, H/2 - 30);
+  ctx.shadowBlur = 0;
+
+  ctx.font = '24px monospace';
+  ctx.fillStyle = '#fff';
+  ctx.fillText(`${scores.p1} - ${scores.p2}`, W/2, H/2 + 20);
+
+  if (scores.coinsEarned > 0) {
+    ctx.font = '16px monospace';
+    ctx.fillStyle = '#ffcc00';
+    ctx.fillText(`+${scores.coinsEarned} coins`, W/2, H/2 + 52);
+  }
+
+  ctx.font = '14px monospace';
+  ctx.fillStyle = '#888';
+  ctx.fillText('Press ENTER for menu', W/2, H/2 + 78);
+
+  // Winning paddle glow effect
+  const winPaddle = game.winner === 1 ? p1 : p2;
+  ctx.save();
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 30;
+  ctx.fillStyle = color;
+  ctx.fillRect(winPaddle.x - 4, winPaddle.y - 8, winPaddle.w + 8, winPaddle.h + 16);
+  ctx.shadowBlur = 0;
+  ctx.restore();
+}
+
+// ── Start ──
+loadShop();
+requestAnimationFrame(gameLoop);
+
+})();
+</script>
+</body>
+</html>
